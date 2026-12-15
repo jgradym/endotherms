@@ -201,10 +201,24 @@ clean_workbook <- function(path) {
   invisible(path)
 }
 
+# fit_col_widths: sets each column width to its longest displayed entry,
+# header included, up to Excel's maximum of 255 characters. Non-integer
+# numbers are measured at three significant digits, matching their display
+# format.
+fit_col_widths <- function(wb, sheet, data) {
+  widths <- vapply(seq_along(data), function(j) {
+    x <- data[[j]]
+    shown <- if (is.double(x) && !inherits(x, c("Date", "POSIXt"))) format(signif(x, 3), trim = TRUE) else as.character(x)
+    max(nchar(c(names(data)[j], shown)), na.rm = TRUE) + 2
+  }, numeric(1))
+  openxlsx::setColWidths(wb, sheet, cols = seq_along(data), widths = pmin(widths, 255))
+}
+
 # write_experim_sheet(): writes or replaces one sheet of the results workbook,
 # then removes dangling drawing references (clean_workbook()). Values are
-# stored at full precision; in stats_ sheets, columns of non-integer numbers
-# display three significant digits. trials_ sheets display values as recorded.
+# stored at full precision; in stats_ and trials_ sheets, columns of
+# non-integer numbers display three significant digits, except one_kT,
+# which displays four decimals. Column widths fit the longest entry.
 write_experim_sheet <- function(sheet, df) {
   dir.create(results_dir, showWarnings = FALSE, recursive = TRUE)
   wb <- if (file.exists(experim_xlsx_path)) openxlsx::loadWorkbook(experim_xlsx_path) else openxlsx::createWorkbook()
@@ -212,11 +226,12 @@ write_experim_sheet <- function(sheet, df) {
   openxlsx::addWorksheet(wb, sheet)
   df <- as.data.frame(df)
   openxlsx::writeData(wb, sheet, df)
-  if (startsWith(sheet, "stats_")) {
+  fit_col_widths(wb, sheet, df)
+  if (startsWith(sheet, "stats_") || startsWith(sheet, "trials_")) {
     for (j in seq_along(df)) {
       x <- df[[j]]
       if (!is.double(x) || inherits(x, c("Date", "POSIXt")) || all(is.na(x) | !is.finite(x) | x == round(x))) next
-      formats <- vapply(x, sig_fig_format, character(1))
+      formats <- if (names(df)[j] == "one_kT") rep("0.0000", length(x)) else vapply(x, sig_fig_format, character(1))
       for (f in unique(formats)) {
         openxlsx::addStyle(wb, sheet, openxlsx::createStyle(numFmt = f), rows = which(formats == f) + 1,
                            cols = j, gridExpand = FALSE, stack = TRUE)
@@ -923,16 +938,13 @@ if (experim_run$thermal_sensitivity) {
         n = Inf, width = Inf)
   write_experim_sheet("stats_thermal_sensitivity", thermal_sensitivity)
   
-  # Predicted thermal sensitivity of capture time: red runner minus mouse E
-  # of speed in isolation, from median and from maximum speed
+  # Predicted range of capture-time E: red runner minus mouse E of speed in
+  # isolation, from median speed (lower bound) and maximum speed (upper
+  # bound); reported in stats_manuscript_values
   isolation_E <- function(r) thermal_sensitivity$E[thermal_sensitivity$response == r & thermal_sensitivity$context == "isolation"]
-  capture_prediction <- tibble(
-    speed_metric = c("median", "maximum"),
-    E_red_runner = c(isolation_E("roach_vel_q50"), isolation_E("roach_vel_max")),
-    E_mouse      = c(isolation_E("mouse_vel_q50"), isolation_E("mouse_vel_max"))) %>%
-    mutate(E_capture_predicted = E_red_runner - E_mouse)
-  cat("\n===== Predicted E of capture time =====\n"); print(capture_prediction)
-  write_experim_sheet("stats_capture_prediction", capture_prediction)
+  cat("\n===== Predicted range of capture-time E (median to maximum speed) =====\n")
+  print(c(median_speed  = isolation_E("roach_vel_q50") - isolation_E("mouse_vel_q50"),
+          maximum_speed = isolation_E("roach_vel_max") - isolation_E("mouse_vel_max")))
 }
 
 
@@ -1309,7 +1321,6 @@ if (experim_run$manuscript_values) {
     if (file.exists(experim_xlsx_path) && sheet %in% openxlsx::getSheetNames(experim_xlsx_path)) read_experim_sheet(sheet) else NULL
   }
   ts   <- if (exists("thermal_sensitivity")) thermal_sensitivity else sheet_or_null("stats_thermal_sensitivity")
-  pred <- if (exists("capture_prediction")) capture_prediction else sheet_or_null("stats_capture_prediction")
   ph   <- if (exists("phase_comparison")) phase_comparison else sheet_or_null("stats_phase_comparison")
   hc   <- if (exists("hot_cold_contrasts")) hot_cold_contrasts else sheet_or_null("stats_hot_cold")
   te   <- if (exists("training_endpoints")) training_endpoints else sheet_or_null("stats_training_endpoints")
@@ -1322,6 +1333,9 @@ if (experim_run$manuscript_values) {
   E_row <- function(resp, ctx) ts %>% dplyr::filter(response == resp, context == ctx)
   ci_text <- function(est, lo, hi, digits = 3) paste0(report_num(est, digits), " (CI ", report_num(lo, digits), " to ", report_num(hi, digits), ")")
   E_text <- function(resp, ctx) { r <- E_row(resp, ctx); ci_text(r$E, r$E_lower, r$E_upper) }
+  # predicted_range: red runner minus mouse E of speed in isolation, median speed to maximum speed
+  speed_gap <- function(stat) E_row(paste0("roach_vel_", stat), "isolation")$E - E_row(paste0("mouse_vel_", stat), "isolation")$E
+  predicted_range <- if (is.null(ts)) NA else paste(report_num(c(speed_gap("q50"), speed_gap("max"))), collapse = " to ")
   td   <- if (exists("training_days")) training_days else sheet_or_null("stats_training_days")
   count_of <- function(q) if (is.null(tc)) NA_real_ else tc$n[tc$quantity == q]
   fold_of <- function(resp, hi) if (is.null(fc)) NA_real_ else fc$fold_change[fc$response == resp & fc$temp_high == hi]
@@ -1337,7 +1351,7 @@ if (experim_run$manuscript_values) {
     "Results",  "Red runner speed E, isolation (median)",                if (is.null(ts)) NA else E_text("roach_vel_q50", "isolation"),   "stats_thermal_sensitivity",
     "Results",  "Mouse speed E, pursuit (median)",                       if (is.null(ts)) NA else E_text("mouse_vel_q50", "pursuit"),     "stats_thermal_sensitivity",
     "Results",  "Red runner speed E, pursuit (median)",                  if (is.null(ts)) NA else E_text("roach_vel_q50", "pursuit"),     "stats_thermal_sensitivity",
-    "Results",  "Predicted capture-time E (median to maximum speed)",    if (is.null(pred)) NA else paste(report_num(pred$E_capture_predicted), collapse = " to "), "stats_capture_prediction",
+    "Results",  "Predicted range of capture-time E: red runner minus mouse speed E in isolation, median to maximum speed", predicted_range, "stats_thermal_sensitivity",
     "Results",  "Capture time E",                                        if (is.null(ts)) NA else E_text("elapsed_s", "pursuit"),         "stats_thermal_sensitivity",
     "Results",  "Strikes per capture E",                                 if (is.null(ts)) NA else E_text("strikes_n", "pursuit"),         "stats_thermal_sensitivity",
     "Results",  "Mouse distance per capture E",                          if (is.null(ts)) NA else E_text("mouse_dist_travel", "pursuit"), "stats_thermal_sensitivity",
@@ -1372,7 +1386,6 @@ if (experim_run$manuscript_values) {
     "trials_example_hunt",          "Frame-by-frame track of the example hunt (Fig. S9), before cleaning; positions and distances in mm",
     "stats_manuscript_values",      "Statistics quoted in the manuscript, in order of appearance, with the source sheet",
     "stats_thermal_sensitivity",    "Thermal sensitivity E (eV) of locomotion in isolation and during pursuit and capture, 14-30 degrees C (Table S4)",
-    "stats_capture_prediction",     "Predicted E of capture time: red runner minus mouse E of speed in isolation",
     "stats_phase_comparison",       "E within each thermal phase and pooled; phase 2 / phase 1 ratio and difference in E",
     "stats_model_selection_aicc",   "Model selection: top fixed-effect models by AICc",
     "stats_model_selection_step",   "Model selection: backward elimination of random and fixed terms",
@@ -1462,7 +1475,7 @@ if (experim_run$manuscript_values) {
   wb <- openxlsx::loadWorkbook(experim_xlsx_path)
   all_sheets <- openxlsx::sheets(wb)
   ordered <- c("index", "glossary", "trials_roach_solo", "trials_mouse_solo", "trials_hunt", "trials_example_hunt",
-               "stats_manuscript_values", "stats_thermal_sensitivity", "stats_capture_prediction",
+               "stats_manuscript_values", "stats_thermal_sensitivity",
                "stats_phase_comparison", "stats_model_selection_aicc", "stats_model_selection_step",
                "stats_hot_cold", "stats_training", "stats_training_endpoints", "stats_training_days", "stats_modeled_means",
                "stats_fold_changes", "stats_per_mouse", "stats_random_slope", "stats_body_temperature", "stats_body_temperature_n",

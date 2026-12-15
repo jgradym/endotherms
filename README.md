@@ -12,7 +12,7 @@ Analysis code for the manuscript of the same title. The repository holds the ful
 | `experimental_analysis.R` | Cleaning of pose-estimation tracks, mixed models of locomotion, pursuit and capture, figures | `Experimental_results.xlsx` (Data S2); Figs. 4, 5, S9–S11; Table S4 |
 | `python/` | Assembly of frame-level pose-estimation tables and chamber temperature logging (see `python/README_Python.md`) | Frame-level tables read by Part 1 of `experimental_analysis.R` |
 
-The first sheet of each results workbook is an index listing every sheet, its contents, and where it is used in the manuscript.
+The first sheet of each results workbook is an index listing every sheet, its contents, and where it is used in the manuscript; the second is a glossary defining every column name, with units.
 
 ## Requirements
 

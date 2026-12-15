@@ -14,7 +14,7 @@
 # Part 6  Projections
 # Part 7  Main figures
 # Part 8  Supporting figures
-# Part 9  Reported statistics and sheet index
+# Part 9  Reported statistics, sheet index, and column glossary
 #
 # Each module is wrapped in `if (run$<module>)` and begins by loading
 # the objects it needs when they are not already in the session, so
@@ -35,7 +35,7 @@
 #   0_cbpm_npp.sh       CBPM HDF files -> mean marine NPP GeoTIFF
 #
 # Outputs: Spatial_results/model_fits/Spatial_results.xlsx (all tables;
-# Data S1, with an index sheet listing every sheet);
+# Data S1, with an index sheet listing every sheet and a glossary of column names);
 # rasters and cell tables under Spatial_data/ (written when save_rasters
 # is TRUE); figures to Spatial_results/figures/ (written when
 # save_figures is TRUE). Workbook sheet writes are always active.
@@ -282,13 +282,11 @@ contrast_pairs <- tibble::tribble(
   dplyr::mutate(pair_id = dplyr::row_number(), .before = 1) %>%
   dplyr::mutate(in_summary = taxon_decoupled != "teleost_rich_deep")
 
-# interactor_flag: Strong_interactors column for workbook sheets
-# (Y coupled, N decoupled, NA outside the bifurcation set)
-interactor_flag <- function(taxon, realm) {
+# coupling_class: coupling column for workbook sheets (coupled or
+# decoupled; NA for taxa outside the 16 test taxa)
+coupling_class <- function(taxon, realm) {
   m <- match(paste(taxon, realm), paste(bifurcation_members$Taxon, bifurcation_members$Realm))
-  dplyr::case_when(is.na(m) ~ NA_character_,
-                   bifurcation_members$coupling[m] == "coupled" ~ "Y",
-                   TRUE ~ "N")
+  bifurcation_members$coupling[m]
 }
 
 # taxa_terra: terrestrial responses fitted in Part 4
@@ -318,7 +316,7 @@ taxa_terra <- tibble::tribble(
   "mammal_squamate_rich",      "ratio",
   "mammal_reptile_rich",       "ratio") %>%
   dplyr::mutate(Realm = "Terrestrial",
-                Strong_interactors = interactor_flag(Taxon, Realm))
+                coupling = coupling_class(Taxon, Realm))
 
 # taxa_marine: marine responses fitted in Part 4, with the zone(s) each
 # is fitted in; shelf bins (benthic, demersal, neritic) are coastal only
@@ -897,6 +895,19 @@ clean_workbook <- function(path) {
   invisible(path)
 }
 
+# fit_col_widths: sets each column width to its longest displayed entry,
+# header included, up to Excel's maximum of 255 characters. Non-integer
+# numbers are measured at three significant digits, matching their display
+# format.
+fit_col_widths <- function(wb, sheet, data) {
+  widths <- vapply(seq_along(data), function(j) {
+    x <- data[[j]]
+    shown <- if (is.double(x) && !inherits(x, c("Date", "POSIXt"))) format(signif(x, 3), trim = TRUE) else as.character(x)
+    max(nchar(c(names(data)[j], shown)), na.rm = TRUE) + 2
+  }, numeric(1))
+  openxlsx::setColWidths(wb, sheet, cols = seq_along(data), widths = pmin(widths, 255))
+}
+
 # write_sheet: replace or add one sheet, creating the workbook if absent;
 # all other sheets preserved. Values are stored at full precision; columns
 # of non-integer numbers display three significant digits.
@@ -906,6 +917,7 @@ write_sheet <- function(sheet, data) {
   if (sheet %in% openxlsx::sheets(wb)) openxlsx::removeWorksheet(wb, sheet)
   openxlsx::addWorksheet(wb, sheet)
   openxlsx::writeData(wb, sheet, data)
+  fit_col_widths(wb, sheet, data)
   for (j in seq_along(data)) {
     x <- data[[j]]
     if (!is.double(x) || inherits(x, c("Date", "POSIXt")) || all(is.na(x) | !is.finite(x) | x == round(x))) next
@@ -987,7 +999,7 @@ fit_ols <- function(taxon, df, predictors, realm, thermy, min_cells = 100) {
   ci <- confint(model); co <- coef(model); ci_t <- confint(model_temp)
   
   out <- tibble::tibble(
-    Taxon = taxon, Strong_interactors = interactor_flag(taxon, realm), Thermy = thermy,
+    Taxon = taxon, coupling = coupling_class(taxon, realm), Thermy = thermy,
     Intercept = co[["(Intercept)"]],
     Intercept_CI_low = ci["(Intercept)", 1], Intercept_CI_high = ci["(Intercept)", 2],
     Beta_one_kT = co[["one_kT"]],
@@ -2275,7 +2287,7 @@ if (run$ols_terra) {
   if (!exists("terra_df")) terra_df <- load_terra_df()
   
   # lm_terra_onekT: one row per terrestrial response
-  lm_terra_onekT <- purrr::pmap_dfr(taxa_terra, function(Taxon, Thermy, Realm, Strong_interactors)
+  lm_terra_onekT <- purrr::pmap_dfr(taxa_terra, function(Taxon, Thermy, Realm, coupling)
     fit_ols(Taxon, terra_df, predictors_terra, Realm, Thermy))
   
   cat("\n===== OLS terrestrial =====\n")
@@ -2393,7 +2405,7 @@ if (run$gls) {
     cat(taxon, realm, range_km, "km ")
     reps <- purrr::map_dfr(seq_len(gls_n_seeds), ~ gls_one(taxon, df, predictors, range_km * 1000, .x))
     cat("\n")
-    tibble::tibble(Taxon = taxon, Strong_interactors = interactor_flag(taxon, realm),
+    tibble::tibble(Taxon = taxon, coupling = coupling_class(taxon, realm),
                    Thermy = thermy, range_km = range_km) %>%
       dplyr::bind_cols(dplyr::summarize(reps, dplyr::across(dplyr::everything(), median))) %>%
       dplyr::mutate(E_seed_sd = sd(-reps$Beta_one_kT), n_seeds = gls_n_seeds,
@@ -2546,7 +2558,7 @@ if (run$bym_terra || run$bym_marine) {
       t0 <- Sys.time(); cat(tx, "... ")
       tryCatch({
         stats <- bym_extract(bym_fit(tx, df, predictors))
-        row <- tibble::tibble(Taxon = tx, Strong_interactors = interactor_flag(tx, realm),
+        row <- tibble::tibble(Taxon = tx, coupling = coupling_class(tx, realm),
                               Thermy = thermy$Thermy[match(tx, thermy$Taxon)]) %>%
           dplyr::bind_cols(stats)
         replace_rows(sheet, row)
@@ -4102,6 +4114,7 @@ if (run$fig_main || run$fig_supp) {
     }, .id = "Realm")
   }
   fig_E <- read_estimator_E(fig_estimator) %>%
+    dplyr::select(-dplyr::any_of("coupling")) %>%
     dplyr::left_join(bifurcation_members, by = c("Taxon", "Realm"))
   
   # Two-line display labels for in-panel text
@@ -4799,7 +4812,7 @@ if (run$fig_supp) {
     c(sapply(c("lm", "gls", "bym"), function(e) all(paste0(e, c("_terra", "_coastal", "_oceanic"), "_onekT") %in% sheets_present)),
       trunc = "stats_count_models" %in% sheets_present)]
   estimator_E <- purrr::imap_dfr(estimators_available, function(label, est) {
-    estimator_slopes(est) %>% dplyr::inner_join(bifurcation_members, by = c("Taxon", "Realm")) %>% dplyr::mutate(estimator = label)
+    estimator_slopes(est) %>% dplyr::select(-dplyr::any_of("coupling")) %>% dplyr::inner_join(bifurcation_members, by = c("Taxon", "Realm")) %>% dplyr::mutate(estimator = label)
   }) %>% dplyr::mutate(estimator = factor(estimator, levels = estimators_available))
   
   # y_key: one evenly spaced row per test taxon, the same in every panel;
@@ -5040,13 +5053,6 @@ if (run$stats) {
     slope_row(lm_marine_temp, "sst",   "Temperature only", "Marine"),
     slope_row(lm_marine_full, "sst",   "Multivariate",     "Marine"))
   
-  fig1_ratio_equations <- ratio_tempC_table %>%
-    dplyr::transmute(Realm, Model, Use = ifelse(Model == "Temperature only", "Fig. 1", "Results text"),
-                     Slope_log10C, CI_low_log10, CI_high_log10, Intercept_log10, R2, n,
-                     Equation_label = format_equation(Slope_log10C, Intercept_log10, 2),
-                     Equation_text  = format_equation(Slope_log10C, Intercept_log10, 3),
-                     R2_label = report_num(R2, 2))
-  
   partial_r2_ratio <- dplyr::bind_rows(partial_r2_row(lm_terra_full, "Terrestrial"),
                                        partial_r2_row(lm_marine_full, "Marine"))
   
@@ -5257,7 +5263,7 @@ if (run$stats) {
         { if (keep_unidentified) . else drop_unidentified(.) } %>%
         { if ("range_km" %in% names(.)) dplyr::filter(., range_km == 250) else . } %>%
         { if (!"Temperature_Only_R2" %in% names(.)) dplyr::mutate(., Temperature_Only_R2 = NA_real_, Spatial_Effects_R2 = NA_real_) else . } %>%
-        dplyr::transmute(Estimator = estimator, Taxon, Strong_interactors, Thermy,
+        dplyr::transmute(Estimator = estimator, Taxon, coupling, Thermy,
                          E = -Beta_one_kT, CI_low = -one_kT_CI_high, CI_high = -one_kT_CI_low, n,
                          Temperature_Only_R2, Spatial_Effects_R2)
     }, .id = "Realm")
@@ -5270,7 +5276,7 @@ if (run$stats) {
   truncated_poisson_slopes <- if ("stats_count_models" %in% readxl::excel_sheets(xlsx_path)) {
     read_sheet("stats_count_models") %>%
       dplyr::semi_join(bifurcation_members, by = c("Taxon", "Realm")) %>%
-      dplyr::transmute(Realm, Estimator = "Truncated Poisson", Taxon, Thermy = "ecto",
+      dplyr::transmute(Realm, Estimator = "Truncated Poisson", Taxon, coupling, Thermy = "ecto",
                        E = E_trunc, CI_low = E_trunc_lo, CI_high = E_trunc_hi, n = n_positive)
   } else NULL
   slope_table_all <- dplyr::bind_rows(read_estimator("lm", "OLS"),
@@ -5300,6 +5306,7 @@ if (run$stats) {
       list(df = dplyr::filter(marine_df, zone_coastal_01 == tolower(realm)), predictors = predictors_marine)
   }
   slope_identification <- slope_table_unfiltered %>%
+    dplyr::select(-coupling) %>%
     dplyr::inner_join(bifurcation_members, by = c("Taxon", "Realm")) %>%
     dplyr::mutate(temperature_term_R2 = purrr::pmap_dbl(list(Taxon, Realm, E, Estimator, Temperature_Only_R2),
                                                         function(taxon, realm, E, estimator, stored) {
@@ -5314,14 +5321,6 @@ if (run$stats) {
   cat("\n===== Identification of the temperature slope =====\n")
   print(dplyr::count(slope_identification, Estimator, identified))
   print(dplyr::filter(slope_identification, !identified) %>% dplyr::mutate(dplyr::across(where(is.double), ~ round(.x, 3))), n = Inf, width = Inf)
-  
-  # GLS slopes across the full range ladder (Data S1)
-  gls_ladder <- purrr::map_dfr(c(Terrestrial = "gls_terra_onekT", Coastal = "gls_coastal_onekT",
-                                 Oceanic = "gls_oceanic_onekT"), function(sheet) {
-                                   if (!sheet %in% readxl::excel_sheets(xlsx_path)) return(NULL)
-                                   read_sheet(sheet) %>% dplyr::transmute(Taxon, range_km, E = -Beta_one_kT,
-                                                                          CI_low = -one_kT_CI_high, CI_high = -one_kT_CI_low, E_seed_sd)
-                                 }, .id = "Realm")
   
   # ---- 9.4 Aggregate taxa on the 1/kT scale (Data S1) ----
   # fit_E_row: E with covariates (95% CI, R2, cells) and E from temperature
@@ -5373,7 +5372,7 @@ if (run$stats) {
     group_mean(endotherm_members, "Endotherms", est)))
   
   # bifurcation_E: OLS E of the test taxa with coupling and realm
-  bifurcation_E <- dplyr::inner_join(ols_slopes, bifurcation_members, by = c("Taxon", "Realm"))
+  bifurcation_E <- dplyr::inner_join(dplyr::select(ols_slopes, -coupling), bifurcation_members, by = c("Taxon", "Realm"))
   
   # group_contrast: group means, difference, Welch t-test p
   group_contrast <- function(df) {
@@ -5818,7 +5817,6 @@ if (run$stats) {
   
   stats_sheets <- list(
     stats_manuscript_values    = manuscript_values_all,
-    stats_fig1_ratio_equations = fig1_ratio_equations,
     stats_ratio_tempC          = ratio_tempC_table,
     stats_partial_r2_ratio     = partial_r2_ratio,
     stats_ratio_zero_cells     = ratio_zero_cells,
@@ -5828,20 +5826,17 @@ if (run$stats) {
     stats_partial_r2_clades    = partial_r2_clades,
     stats_slope_table          = slope_table_all,
     stats_slope_identification = slope_identification,
-    stats_gls_ladder           = gls_ladder,
     stats_aggregate_E          = aggregate_E_table,
     stats_bifurcation_set      = bifurcation_members,
     stats_group_means          = group_means,
     stats_permutation          = permutation_table,
     stats_leave_one_out        = loo_table,
-    stats_loo_group_means      = loo_group_means,
     stats_floor_check          = floor_check,
     stats_clade_size           = clade_size_table,
     stats_floor_excluded       = floor_excluded_contrast,
     stats_rarefaction_pairs    = rarefaction_pairs_table,
     stats_rarefaction_across   = rarefaction_across_pairs,
     stats_npp_effects          = stats_npp_effects,
-    stats_npp_groups           = stats_npp_groups,
     stats_thermal_metrics      = thermal_metric_r2,
     stats_thermal_metric_cor   = thermal_metric_cor)
   stats_sheets <- purrr::compact(stats_sheets)
@@ -5869,7 +5864,6 @@ if (run$stats) {
     "bym_terra_onekT", "BYM2 Bayesian spatial model fits (R-INLA), terrestrial cells", "Methods: Spatial autocorrelation; Fig. S4",
     "bym_coastal_onekT", "BYM2 Bayesian spatial model fits, coastal cells", "Methods: Spatial autocorrelation; Fig. S4",
     "bym_oceanic_onekT", "BYM2 Bayesian spatial model fits, oceanic cells", "Methods: Spatial autocorrelation; Fig. S4",
-    "stats_fig1_ratio_equations", "Regression equations of the endotherm-to-ectotherm richness ratio on temperature", "Fig. 1C",
     "stats_ratio_tempC", "Slope per degree C, confidence interval, R2, and fold change of the log10 endotherm-to-ectotherm richness ratio, temperature-only and with covariates", "Results: Comparative diversity; Fig. 1",
     "stats_partial_r2_ratio", "Partial R2 of temperature and covariates for the richness ratios", "Results: Comparative diversity; Methods: Richness ratios under warming",
     "stats_ratio_zero_cells", "Cells holding endotherms but no ectotherms, and the ratio slope from a binomial model of species counts that retains them", "Methods: Richness calculation",
@@ -5880,12 +5874,10 @@ if (run$stats) {
     "stats_aggregate_E", "Thermal sensitivity E of aggregate groups (ectotherms, endotherms, major clades) on land and at sea, with covariates and from temperature alone; marine fits across all cells include a coastal-oceanic term", "Results",
     "stats_slope_table", "Thermal sensitivity E with 95% intervals for every fitted taxon under each estimator", "Results; Fig. S4",
     "stats_slope_identification", "Identification check of BYM2 fits: change in the variance of richness after removing the fitted temperature effect", "Methods: Spatial autocorrelation",
-    "stats_gls_ladder", "Coupled-decoupled difference from GLS at fixed correlation ranges of 150 to 1,000 km", "Methods: Spatial autocorrelation",
     "stats_bifurcation_set", "The 16 test taxa, with realm and coupled or decoupled classification", "Results; Methods: Coupled-decoupled classification; Fig. 2",
     "stats_group_means", "Coupled and decoupled mean E with confidence intervals under each estimator", "Results; Figs. 2F, S4",
     "stats_permutation", "Exact permutation tests of the coupled-decoupled difference, across all taxa and within realm", "Results; Methods: Robustness",
     "stats_leave_one_out", "Group means with each test taxon omitted in turn", "Results; Methods: Robustness",
-    "stats_loo_group_means", "Summary of group means across leave-one-out iterations", "Methods: Robustness",
     "stats_count_models", "Thermal sensitivity from count models of richness (zero-truncated Poisson; empty cells retained) for test taxa and contrast members", "Methods: Spatial autocorrelation; Fig. S4",
     "stats_count_bifurcation", "Coupled-decoupled difference under the count models", "Methods: Robustness",
     "stats_floor_check", "Species per occupied cell and share of cells holding one or two species for each test taxon", "Methods: Robustness",
@@ -5908,7 +5900,6 @@ if (run$stats) {
     "stats_freshwater_window", "E of aquatic snakes, turtles, and their contrast partners on all cells and on cells of 5-27 deg C mean annual air temperature, where lake surface and air temperatures align", "Methods: Surface and experienced temperature",
     "stats_taxon_extent", "Species number and latitudinal extent of each terrestrial taxon, used to apply the inclusion criteria", "Methods: Coupled-decoupled classification",
     "stats_npp_effects", "Productivity coefficients and temperature-by-productivity interactions per taxon", "Results",
-    "stats_npp_groups", "Productivity effects averaged by realm and coupling group", "Results",
     "stats_benthic_demersal", "Benthic and demersal teleosts refit on shared coastal cells", "Results; Methods: Surface and experienced temperature; Fig. S7",
     "stats_benthic_demersal_depths", "FishBase depth ranges of benthic and demersal teleosts and sharks", "Methods: Surface and experienced temperature",
     "stats_projection_warming", "Mean projected temperature anomaly relative to 1970-2000 by realm and scenario", "Methods: Richness ratios under warming; Fig. 6",
@@ -5918,18 +5909,351 @@ if (run$stats) {
     "stats_projection_by_temp", "Projected change on land by present temperature band", "Results; Fig. S12")
   stopifnot(!anyDuplicated(sheet_index$sheet))
   
-  # Index written first; sheets in index order, then any sheet without an entry
+  # column_glossary: definition and unit of every column name in the workbook,
+  # and of the codes used in the Taxon column (type "Taxon code")
+  column_glossary <- tibble::tribble(
+    ~type, ~term, ~definition, ~unit,
+    "column", "Taxon", "Richness layer fitted (codes defined below under Taxon code); in taxonomy_fish_classification, the family, genus, or species; in stats_aggregate_E, the group fitted; in counts_fish_bins and counts_marine_endo_bins, the taxonomic group of the layer", "",
+    "column", "Realm", "Terrestrial; Coastal (marine cells with at least 10% of their area shallower than 200 m); Oceanic (other marine cells); Marine (coastal and oceanic cells pooled)", "",
+    "column", "coupling", "Classification of a test taxon: coupled (meets all three criteria for exposure to endothermic antagonists) or decoupled (fails at least one); blank for taxa outside the 16 test taxa; endotherm for land mammals and birds", "",
+    "column", "Thermy", "ecto (ectotherm), endo (endotherm), plant, or ratio (richness ratio between two groups)", "",
+    "column", "Estimator", "OLS (ordinary least squares); GLS (spatial generalized least squares at a 250 km correlation range); BYM2 (Bayesian spatial model); Truncated Poisson or Quasi-Poisson with zeros (count models)", "",
+    "column", "Equation", "Model fitted: log(rich) is natural-log richness; corExp(x km) is an exponential spatial correlation at range x; bym2 is the BYM2 spatial random effect", "",
+    "column", "Clade", "Vertebrate clade", "",
+    "column", "Group", "Group of taxa summarized (coupled, decoupled, endotherms), or realm or set to which a manuscript value refers; in stats_soil_offset, refuge (taxon sheltering in soil or litter) or exposed", "",
+    "column", "Section", "Manuscript section reporting a value; in contrast sheets, whether the two members belong to the same clade (within) or different clades (between)", "",
+    "column", "Quantity", "Statistic reported in the manuscript", "",
+    "column", "Value", "Value of the statistic as reported in the manuscript; in stats_predictor_checks, variance inflation factor (vif); AIC difference from the best metric (temperature_metric_AIC, best_metric_by_taxon); gain in adjusted R2 from residualized seasonality (seasonality); E with elevation SD or elevation range (elevation); temperature-only minus full-model E (covariate_shift)", "",
+    "column", "label", "Display name of a taxon; in stats_predictor_checks, the best temperature metric (best_metric_by_taxon) or the full-model E (covariate_shift)", "",
+    "column", "sheet", "Sheet name", "",
+    "column", "contents", "Contents of the sheet", "",
+    "column", "manuscript", "Manuscript section or figure that uses the sheet", "",
+    "column", "Rank", "Taxonomic rank at which a habitat rule applies (family, genus, or species)", "",
+    "column", "Order", "Taxonomic order", "",
+    "column", "Family", "Taxonomic family", "",
+    "column", "Species", "Species binomial", "",
+    "column", "DemersPelag", "FishBase habitat label (DemersPelag field) of the species, as downloaded; assigned habitat bin is in column bin", "",
+    "column", "bin", "Habitat bin: benthic, demersal, pelagic_neritic (coastal pelagic), pelagic_oceanic (oceanic pelagic), deep (bathydemersal or bathypelagic), or excluded; for seabirds, foraging mode", "",
+    "column", "classification", "Family-level rule that assigned the family's species to habitat bins or excluded them (Methods: Marine teleosts; Sharks and rays)", "",
+    "column", "n_benthic", "Species of the family assigned to the benthic bin", "species",
+    "column", "n_demersal", "Species of the family assigned to the demersal bin", "species",
+    "column", "n_deep", "Species of the family assigned to the deep bin", "species",
+    "column", "n_pelagic", "Ray species assigned to the pelagic bin (rays are not divided into neritic and oceanic)", "species",
+    "column", "n_pelagic_neritic", "Species of the family assigned to the coastal pelagic bin", "species",
+    "column", "n_pelagic_oceanic", "Species of the family assigned to the oceanic pelagic bin", "species",
+    "column", "n_excluded", "Species of the family outside the depth limits or in excluded families", "species",
+    "column", "mapped", "TRUE if the species has a range map and enters marine endotherm richness", "",
+    "column", "layer", "Name of a richness or richness-ratio raster layer", "",
+    "column", "fitted", "TRUE if the habitat bin is fitted as a test taxon", "",
+    "column", "domain", "counts_fish_bins: zone in which the bin is fitted (coastal or oceanic); stats_count_models: layer defining the cells where absence counts as zero richness", "",
+    "column", "n_species", "Species in the taxon or group", "species",
+    "column", "n_spp", "Species in the taxon or bin with range maps", "species",
+    "column", "n_traits", "Species assigned to the taxon in the Chen et al. (2025) habitat classification", "species",
+    "column", "Intercept", "Model intercept", "",
+    "column", "Intercept_CI_low", "Lower 95% bound of the intercept", "",
+    "column", "Intercept_CI_high", "Upper 95% bound of the intercept", "",
+    "column", "Beta_one_kT", "Coefficient of inverse temperature 1/kT (k, Boltzmann constant, 8.617e-5 eV/K; T, mean annual temperature in K) in the model of log richness; E = -Beta_one_kT", "eV",
+    "column", "one_kT_CI_low", "Lower 95% bound of Beta_one_kT", "eV",
+    "column", "one_kT_CI_high", "Upper 95% bound of Beta_one_kT", "eV",
+    "column", "one_kT_only", "Coefficient of 1/kT with temperature as the only predictor, on the same cells", "eV",
+    "column", "one_kT_only_CI_low", "Lower 95% bound of one_kT_only", "eV",
+    "column", "one_kT_only_CI_high", "Upper 95% bound of one_kT_only", "eV",
+    "column", "Beta_log_npp", "Coefficient of log net primary productivity (land: 2001-2020 mean; sea: CbPM 2003-2022 mean)", "",
+    "column", "log_npp_CI_low", "Lower 95% bound of Beta_log_npp", "",
+    "column", "log_npp_CI_high", "Upper 95% bound of Beta_log_npp", "",
+    "column", "Beta_log_precip", "Coefficient of log mean annual precipitation (WorldClim 2.1)", "",
+    "column", "log_precip_CI_low", "Lower 95% bound of Beta_log_precip", "",
+    "column", "log_precip_CI_high", "Upper 95% bound of Beta_log_precip", "",
+    "column", "Beta_elevation_sd", "Coefficient of the standard deviation of elevation within the cell", "per m",
+    "column", "elevation_sd_CI_low", "Lower 95% bound of Beta_elevation_sd", "per m",
+    "column", "elevation_sd_CI_high", "Upper 95% bound of Beta_elevation_sd", "per m",
+    "column", "R2", "Coefficient of determination of the fitted model (GLS: 1 - variance of residuals / variance of log richness)", "",
+    "column", "Adj_R2", "Adjusted R2", "",
+    "column", "Temp_Only_R2", "R2 of the model with temperature (1/kT) as the only predictor, on the same cells", "",
+    "column", "Temperature_Only_R2", "BYM2: variance of log richness explained by the fitted intercept and temperature term of the full model (1 - var(log richness - temperature term) / var(log richness)); negative when the temperature term adds variance", "",
+    "column", "Fixed_Effects_R2", "BYM2: variance of log richness explained by all fixed effects", "",
+    "column", "Full_Model_R2", "BYM2: variance of log richness explained by fixed effects and the spatial random effect", "",
+    "column", "Spatial_Effects_R2", "BYM2: variance of the spatial random effect divided by the variance of log richness (can exceed 1)", "",
+    "column", "AIC", "Akaike information criterion", "",
+    "column", "DIC", "Deviance information criterion", "",
+    "column", "WAIC", "Widely applicable information criterion", "",
+    "column", "resid_se", "Residual standard error", "",
+    "column", "n", "Number of cells fitted; in stats_group_means, number of taxa", "",
+    "column", "n_cells", "Number of cells", "cells",
+    "column", "range_km", "Range of the exponential spatial correlation, fixed in each GLS fit", "km",
+    "column", "n_subsample", "Cells in each GLS subsample", "cells",
+    "column", "n_seeds", "Number of random subsamples per GLS fit; coefficients are medians across subsamples", "",
+    "column", "E_seed_sd", "Standard deviation of E across GLS subsamples", "eV",
+    "column", "E", "Thermal sensitivity of richness: negative of the 1/kT coefficient in the model of log richness", "eV",
+    "column", "E_lo", "Lower 95% bound of E", "eV",
+    "column", "E_hi", "Upper 95% bound of E", "eV",
+    "column", "CI_low", "Lower 95% bound of the estimate in the same row", "",
+    "column", "CI_high", "Upper 95% bound of the estimate in the same row", "",
+    "column", "SE", "Standard error of the estimate in the same row", "",
+    "column", "E_temp_only", "E with temperature as the only predictor (plus the coastal-oceanic term where present), on the same cells", "eV",
+    "column", "E_coupled", "E of the coupled (more exposed) member of a contrast", "eV",
+    "column", "E_decoupled", "E of the decoupled (less exposed) member of a contrast", "eV",
+    "column", "E_lo_coupled", "Lower 95% bound of E_coupled", "eV",
+    "column", "E_hi_coupled", "Upper 95% bound of E_coupled", "eV",
+    "column", "E_lo_decoupled", "Lower 95% bound of E_decoupled", "eV",
+    "column", "E_hi_decoupled", "Upper 95% bound of E_decoupled", "eV",
+    "column", "SE_coupled", "Standard error of E_coupled", "eV",
+    "column", "SE_decoupled", "Standard error of E_decoupled", "eV",
+    "column", "n_coupled", "Number of coupled taxa; in contrast sheets, cells fitted for the coupled member", "",
+    "column", "n_decoupled", "Number of decoupled taxa; in contrast sheets, cells fitted for the decoupled member", "",
+    "column", "Delta_E", "Difference in E within a contrast: coupled minus decoupled member (stats_activity_time: diurnal minus nocturnal species, from the slope of their log richness ratio; stats_freshwater_window: more minus less vulnerable member)", "eV",
+    "column", "Delta_E_lo", "Lower 95% bound of Delta_E", "eV",
+    "column", "Delta_E_hi", "Upper 95% bound of Delta_E", "eV",
+    "column", "SE_Delta_E", "Standard error of Delta_E from the two members' standard errors", "eV",
+    "column", "Delta_E_paired", "Delta_E with both members refit on the cells they share", "eV",
+    "column", "Delta_E_all_cells", "Delta_E from all-cell fits (as in stats_contrasts)", "eV",
+    "column", "pair_id", "Contrast number", "",
+    "column", "Comparison", "Contrast: coupled member vs decoupled member", "",
+    "column", "label_coupled", "Display name of the coupled member", "",
+    "column", "label_decoupled", "Display name of the decoupled member", "",
+    "column", "taxon_coupled", "Taxon code of the coupled member", "",
+    "column", "taxon_decoupled", "Taxon code of the decoupled member", "",
+    "column", "subgroup", "Basis of the contrast: Refugia (decoupled member shelters in refuges), Defended (decoupled member has a temperature-independent defense), or No Asymmetry (decoupled member lacks the endotherm-ectotherm performance gap: plants, deep-sea teleosts)", "",
+    "column", "main_figure", "TRUE if the contrast is shown in Fig. 3", "",
+    "column", "in_summary", "TRUE if the contrast enters summaries across contrasts (all but epipelagic vs deep-sea teleosts)", "",
+    "column", "n_shared", "Cells occupied by both members of a contrast", "cells",
+    "column", "shared_temp_q05", "5th percentile of temperature across shared cells", "deg C",
+    "column", "shared_temp_q95", "95th percentile of temperature across shared cells", "deg C",
+    "column", "shared_abs_lat_q95", "95th percentile of absolute latitude across shared cells", "degrees",
+    "column", "n_pairs", "Number of contrasts summarized", "",
+    "column", "n_positive", "Contrasts with Delta_E > 0; in stats_count_models, cells with at least one species", "",
+    "column", "mean_DeltaE", "Mean Delta_E across contrasts", "eV",
+    "column", "SE_DeltaE", "Standard error of mean Delta_E across contrasts", "eV",
+    "column", "min_DeltaE", "Smallest Delta_E across contrasts", "eV",
+    "column", "max_DeltaE", "Largest Delta_E across contrasts", "eV",
+    "column", "mean_DeltaE_all_cells", "Mean Delta_E across contrasts from all-cell fits", "eV",
+    "column", "binomial_p", "Two-sided binomial (sign) test of the share of contrasts with Delta_E > 0", "",
+    "column", "draw", "Subsampling draw number", "",
+    "column", "larger_member", "Member of the contrast with more species (coupled or decoupled), subsampled to its partner's species number", "",
+    "column", "taxon_larger", "Taxon code of the larger member", "",
+    "column", "n_spp_larger", "Species in the larger member", "species",
+    "column", "n_spp_matched", "Species drawn from the larger member (its partner's species number)", "species",
+    "column", "n_cells_larger", "Cells occupied by the larger member", "cells",
+    "column", "E_ols_coupled", "OLS E of the coupled member on its own occupied cells, all species", "eV",
+    "column", "E_ols_decoupled", "OLS E of the decoupled member on its own occupied cells, all species", "eV",
+    "column", "E_count_coupled", "Quasi-Poisson E of the coupled member on its own occupied cells, all species", "eV",
+    "column", "E_count_decoupled", "Quasi-Poisson E of the decoupled member on its own occupied cells, all species", "eV",
+    "column", "E_larger_matched", "Quasi-Poisson E of the larger member subsampled to n_spp_matched (median across draws in stats_rarefaction_pairs)", "eV",
+    "column", "E_larger_all_species", "Quasi-Poisson E of the larger member with all species", "eV",
+    "column", "E_change_from_matching", "E_larger_matched minus E_larger_all_species", "eV",
+    "column", "Delta_E_matched", "Delta_E with the larger member subsampled (median across draws in stats_rarefaction_pairs)", "eV",
+    "column", "Delta_E_ols", "Delta_E from OLS, all species, own cells", "eV",
+    "column", "Delta_E_count", "Delta_E from the quasi-Poisson model, all species, own cells", "eV",
+    "column", "prop_draws_positive", "Share of draws with Delta_E_matched > 0", "",
+    "column", "share_empty_cells", "Share of the larger member's cells left without species after subsampling (median across draws in stats_rarefaction_pairs)", "",
+    "column", "pair_set", "Set of contrasts summarized", "",
+    "column", "test", "Delta_E measure summarized (stats_rarefaction_across) or permutation scheme (stats_permutation: unstratified, or labels permuted within realm)", "",
+    "column", "mean_Delta_E", "Mean Delta_E across the contrasts of the set", "eV",
+    "column", "median_Delta_E", "Median Delta_E across the contrasts of the set", "eV",
+    "column", "min_Delta_E", "Smallest Delta_E in the set", "eV",
+    "column", "max_Delta_E", "Largest Delta_E in the set", "eV",
+    "column", "median_abs_change", "Median absolute E_change_from_matching across the set", "eV",
+    "column", "max_abs_change", "Largest absolute E_change_from_matching across the set", "eV",
+    "column", "E_ols", "OLS E on cells with at least one species", "eV",
+    "column", "n_ols", "Cells in the OLS fit", "cells",
+    "column", "E_trunc", "E from a zero-truncated Poisson model of richness on cells with at least one species", "eV",
+    "column", "E_trunc_lo", "Lower 95% bound of E_trunc", "eV",
+    "column", "E_trunc_hi", "Upper 95% bound of E_trunc", "eV",
+    "column", "E_zeros", "E from a quasi-Poisson model of richness including cells of zero richness within the domain", "eV",
+    "column", "E_zeros_lo", "Lower 95% bound of E_zeros", "eV",
+    "column", "E_zeros_hi", "Upper 95% bound of E_zeros", "eV",
+    "column", "n_domain", "Cells in the quasi-Poisson fit, including cells of zero richness", "cells",
+    "column", "mean_coupled", "Mean E of coupled taxa", "eV",
+    "column", "mean_decoupled", "Mean E of decoupled taxa", "eV",
+    "column", "coupled_CI_low", "Lower 95% bound of mean_coupled (t distribution)", "eV",
+    "column", "coupled_CI_high", "Upper 95% bound of mean_coupled (t distribution)", "eV",
+    "column", "decoupled_CI_low", "Lower 95% bound of mean_decoupled (t distribution)", "eV",
+    "column", "decoupled_CI_high", "Upper 95% bound of mean_decoupled (t distribution)", "eV",
+    "column", "difference", "mean_coupled minus mean_decoupled", "eV",
+    "column", "p_welch", "Two-sided Welch t-test of the coupled-decoupled difference", "",
+    "column", "Mean_E", "Mean E of the group", "eV",
+    "column", "Range_low", "Smallest E in the group", "eV",
+    "column", "Range_high", "Largest E in the group", "eV",
+    "column", "observed_diff", "Observed coupled minus decoupled mean E", "eV",
+    "column", "n_permutations", "Number of label assignments enumerated", "",
+    "column", "p_two_sided", "Share of assignments with an absolute difference at least as large as observed", "",
+    "column", "p_one_sided", "Share of assignments with a difference at least as large as observed", "",
+    "column", "null_q025", "2.5th percentile of the permutation distribution", "eV",
+    "column", "null_q975", "97.5th percentile of the permutation distribution", "eV",
+    "column", "dropped_taxon", "Test taxon omitted (none: all 16 included)", "",
+    "column", "dropped_group", "Group of the omitted taxon", "",
+    "column", "Full_mean", "Group mean E with all test taxa", "eV",
+    "column", "LOO_min", "Smallest group mean E with one taxon omitted", "eV",
+    "column", "LOO_max", "Largest group mean E with one taxon omitted", "eV",
+    "column", "median_richness", "Median species per fitted cell", "species",
+    "column", "frac_le1", "Share of fitted cells with one species", "",
+    "column", "frac_le2", "Share of fitted cells with one or two species", "",
+    "column", "frac_le5", "Share of fitted cells with five or fewer species", "",
+    "column", "term", "Term of the regression of E on coupling and log10 species number", "",
+    "column", "estimate", "Coefficient of the term", "",
+    "column", "p", "p value of the term", "",
+    "column", "n_taxa", "Number of taxa in the regression", "",
+    "column", "excluded_taxa", "Test taxa omitted (median of one species per fitted cell)", "",
+    "column", "p_permutation", "Exact permutation p, labels permuted within realm", "",
+    "column", "temperature_term_R2", "Variance of log richness removed by the fitted temperature term (1 - var(log richness - temperature term) / var(log richness)); negative values mean the slope is not identified", "",
+    "column", "spatial_field_variance_ratio", "BYM2: variance of the spatial field divided by the variance of log richness", "",
+    "column", "identified", "FALSE if the fitted temperature term adds variance (BYM2 fits so marked are excluded)", "",
+    "column", "Model", "Temperature only or Multivariate (with covariates); in stats_elevation_ratio, model as labeled", "",
+    "column", "Use", "Where the fit is reported", "",
+    "column", "Slope_log10C", "Change in log10 richness (stats_clade_slopes) or log10 richness ratio per degree C", "per deg C",
+    "column", "CI_low_log10", "Lower 95% bound of the log10 slope or intercept", "",
+    "column", "CI_high_log10", "Upper 95% bound of the log10 slope or intercept", "",
+    "column", "Intercept_log10", "Intercept on the log10 scale (value at 0 deg C where temperature is the predictor)", "",
+    "column", "Temp_range", "Range of temperature across fitted cells", "deg C",
+    "column", "Fold_change", "Fold change in richness or richness ratio across Temp_range", "",
+    "column", "Equation_label", "Fitted equation as shown in Fig. 1C", "",
+    "column", "Equation_text", "Fitted equation as written in the text", "",
+    "column", "R2_label", "R2 as shown in Fig. 1C", "",
+    "column", "Predictor", "Model predictor (tempC or sst: temperature; log_npp, log_npp_cbpm: log productivity; log_precip; elevation_sd; zone_coastal_01: coastal or oceanic zone)", "",
+    "column", "Partial_R2", "Adjusted partial R2 of the predictor", "",
+    "column", "n_cells_with_endotherms", "Cells holding at least one endotherm species", "cells",
+    "column", "n_cells_without_ectotherms", "Cells holding endotherms but no ectotherms", "cells",
+    "column", "percent_without_ectotherms", "Percentage of cells with endotherms that have no ectotherms", "%",
+    "column", "median_temperature_without_ectotherms", "Median temperature of cells without ectotherms", "deg C",
+    "column", "count_slope_log10C_with_ectotherms", "Slope of log10 endotherm-to-ectotherm richness per degree C from a quasibinomial model of species counts, cells with ectotherms", "per deg C",
+    "column", "count_slope_log10C_all_cells", "As count_slope_log10C_with_ectotherms, including cells without ectotherms", "per deg C",
+    "column", "percent_change_in_slope", "Change in the count-model slope when cells without ectotherms are added", "%",
+    "column", "Ratio", "Richness ratio (first group to second group)", "",
+    "column", "Temperature_band", "Temperature band of the fitted cells", "",
+    "column", "slope_log10_per_m", "Change in log10 endotherm-to-ectotherm richness ratio per meter of elevation", "per m",
+    "column", "elevation_range_m", "Elevation range of the fitted cells", "m",
+    "column", "fold_change_over_range", "Fold change in the ratio across elevation_range_m", "",
+    "column", "block", "Part of a combined sheet; see the item and value definitions for each block", "",
+    "column", "item", "stats_predictor_checks: predictor (vif), temperature metric (temperature_metric_AIC), statistic (seasonality, elevation), or taxon (best_metric_by_taxon, covariate_shift)", "",
+    "column", "Metric", "Temperature metric: tempC (mean annual temperature), temp_max (maximum temperature of the warmest month), temp_min (minimum temperature of the coldest month), temp_seasonality (WorldClim BIO4)", "",
+    "column", "tempC", "Correlation with mean annual temperature", "",
+    "column", "temp_max", "Correlation with maximum temperature of the warmest month", "",
+    "column", "temp_min", "Correlation with minimum temperature of the coldest month", "",
+    "column", "temp_seasonality", "Correlation with temperature seasonality", "",
+    "column", "grain_km", "Grid cell width", "km",
+    "column", "E_change_from_base", "E minus E at 48.25 km grain", "eV",
+    "column", "E_reported", "E at the 48.25 km grain from the main analysis (lm_terra_onekT)", "eV",
+    "column", "n_cells_reported", "Cells in the main-analysis fit", "cells",
+    "column", "E_minus_reported", "E minus E_reported", "eV",
+    "column", "min_coupled", "Smallest E among coupled taxa", "eV",
+    "column", "max_decoupled", "Largest E among decoupled taxa", "eV",
+    "column", "max_abs_change_from_base", "Largest absolute E_change_from_base among test taxa", "eV",
+    "column", "median_cells", "Median cells per fit", "cells",
+    "column", "max_abs_change_endotherms", "Largest absolute E_change_from_base of land mammals and birds", "eV",
+    "column", "E_mammals", "E of land mammals", "eV",
+    "column", "E_birds", "E of land birds", "eV",
+    "column", "scale", "Temperature scale of the soil-on-air regression: deg_C or one_kT (1/kT)", "",
+    "column", "slope", "Slope of soil on air temperature", "",
+    "column", "slope_lo", "Lower 95% bound of the slope", "",
+    "column", "slope_hi", "Upper 95% bound of the slope", "",
+    "column", "zone", "Air temperature zone: cold (below 5 deg C), temperate (5-20 deg C), warm (above 20 deg C)", "",
+    "column", "mean_offset_c", "Mean soil minus air temperature", "deg C",
+    "column", "b_taxon", "Slope of soil on air temperature (1/kT scale) across the cells the taxon occupies", "",
+    "column", "b_taxon_r2", "R2 of that regression", "",
+    "column", "E_air", "E against air temperature", "eV",
+    "column", "E_soil_corrected", "E against soil temperature: E_air / b_taxon for refuge taxa; E_air for exposed taxa", "eV",
+    "column", "E_soil_corrected_lo", "Lower 95% bound of E_soil_corrected", "eV",
+    "column", "E_soil_corrected_hi", "Upper 95% bound of E_soil_corrected", "eV",
+    "column", "n_species_diurnal", "Diurnal species (SquamBase 1.0)", "species",
+    "column", "n_species_nocturnal", "Nocturnal species (SquamBase 1.0)", "species",
+    "column", "E_diurnal", "E of diurnal species on the cells they occupy", "eV",
+    "column", "E_diurnal_lo", "Lower 95% bound of E_diurnal", "eV",
+    "column", "E_diurnal_hi", "Upper 95% bound of E_diurnal", "eV",
+    "column", "n_cells_diurnal", "Cells occupied by diurnal species", "cells",
+    "column", "E_nocturnal", "E of nocturnal species on the cells they occupy", "eV",
+    "column", "E_nocturnal_lo", "Lower 95% bound of E_nocturnal", "eV",
+    "column", "E_nocturnal_hi", "Upper 95% bound of E_nocturnal", "eV",
+    "column", "n_cells_nocturnal", "Cells occupied by nocturnal species", "cells",
+    "column", "E_shared_diurnal", "E of diurnal species on cells holding both groups", "eV",
+    "column", "E_shared_nocturnal", "E of nocturnal species on cells holding both groups", "eV",
+    "column", "n_cells_shared", "Cells holding both diurnal and nocturnal species", "cells",
+    "column", "cells", "Cell set: all, or window (mean annual air temperature 5-27 deg C)", "",
+    "column", "contrast", "Contrast", "",
+    "column", "more_vulnerable", "Taxon code of the more exposed member", "",
+    "column", "less_vulnerable", "Taxon code of the less exposed member", "",
+    "column", "E_more", "E of the more exposed member", "eV",
+    "column", "E_less", "E of the less exposed member", "eV",
+    "column", "max_abs_lat", "Largest absolute latitude of an occupied cell", "degrees",
+    "column", "abs_lat_q95", "95th percentile of absolute latitude across occupied cells", "degrees",
+    "column", "frac_beyond_45", "Share of occupied cells beyond 45 degrees latitude", "",
+    "column", "min_abs_lat", "Smallest absolute latitude of an occupied cell", "degrees",
+    "column", "min_mean_temp", "Lowest mean annual temperature of an occupied cell", "deg C",
+    "column", "temp_q05", "5th percentile of mean annual temperature across occupied cells", "deg C",
+    "column", "temp_q95", "95th percentile of mean annual temperature across occupied cells", "deg C",
+    "column", "max_mean_temp", "Highest mean annual temperature of an occupied cell", "deg C",
+    "column", "interaction", "Coefficient of warmth (centered, sign-reversed 1/kT) x centered log NPP in a model of log richness; positive values mean productivity predicts richness more strongly in warm cells", "",
+    "column", "interaction_CI_low", "Lower 95% bound of interaction", "",
+    "column", "interaction_CI_high", "Upper 95% bound of interaction", "",
+    "column", "n_interaction", "Cells in the interaction model", "cells",
+    "column", "mean_npp_coefficient", "Mean Beta_log_npp across the group's taxa", "",
+    "column", "mean_interaction", "Mean interaction across the group's taxa", "",
+    "column", "min_depth_median_m", "Median of the species' shallowest recorded depth (FishBase)", "m",
+    "column", "max_depth_q25_m", "25th percentile of the species' deepest recorded depth", "m",
+    "column", "max_depth_median_m", "Median of the species' deepest recorded depth", "m",
+    "column", "max_depth_q75_m", "75th percentile of the species' deepest recorded depth", "m",
+    "column", "share_max_depth_le_50m", "Share of species with deepest recorded depth of 50 m or less", "",
+    "column", "share_no_depth_record", "Share of species without a recorded maximum depth", "",
+    "column", "scenario", "CMIP6 shared socioeconomic pathway (SSP1-2.6, SSP2-4.5, SSP5-8.5), or present", "",
+    "column", "land_dT_vs_1970_2000", "Mean projected change in land air temperature relative to 1970-2000, over cells with a mammal-to-squamate ratio", "deg C",
+    "column", "ocean_dSST_vs_1970_2000", "Mean projected change in sea surface temperature relative to 1970-2000, over cells with a mammal-to-teleost ratio", "deg C",
+    "column", "slope_temp_uni", "Change in natural-log ratio per degree C, temperature only (used for projections)", "per deg C",
+    "column", "slope_temp_full", "Change in natural-log ratio per degree C, with covariates", "per deg C",
+    "column", "r2_uni", "R2, temperature only", "",
+    "column", "r2_full", "R2, with covariates", "",
+    "column", "partial_r2_temp", "Partial R2 of temperature: reduction in residual sum of squares from adding temperature to the covariate-only model", "",
+    "column", "percent_mammal_dominant", "Percentage of cells where mammal species outnumber species of the ectotherm group", "%",
+    "column", "geometric_mean", "Geometric mean of the ratio across cells", "",
+    "column", "geometric_sd", "Geometric standard deviation of the ratio across cells", "",
+    "column", "ratio_present", "Present geometric mean ratio", "",
+    "column", "ratio_projected", "Projected geometric mean ratio", "",
+    "column", "fold_change_toward_ectotherms", "Present divided by projected geometric mean ratio (values above 1: ectotherms gain relative to mammals)", "",
+    "column", "temperature_group", "Land cells by present mean annual temperature", "",
+    "column", "percent_of_land_cells", "Percentage of land cells in the temperature group", "%",
+    "Taxon code", "*_rich", "Species richness per cell of the named group", "",
+    "Taxon code", "exposed_*", "Surface-active (not fossorial, semifossorial, or aquatic) squamates; Chen et al. (2025)", "",
+    "Taxon code", "semifossorial_*, fossorial_*, aquatic_*", "Squamates by habitat (Chen et al. 2025)", "",
+    "Taxon code", "venomous_snake_rich", "Viperidae and Elapidae", "",
+    "Taxon code", "toad_rich, other_frog_rich", "Bufonidae, and all other frogs", "",
+    "Taxon code", "*_all", "All species of the clade retained in the marine analyses", "",
+    "Taxon code", "*_benthic, *_demersal, *_pelagic_neritic, *_pelagic_oceanic, *_deep", "Marine habitat bins (see column bin)", "",
+    "Taxon code", "*_noshreef", "Excluding euphotic reef species (reef-associated, deepest record 50 m or less)", "",
+    "Taxon code", "ecto_rich, endo_rich", "Terrestrial ectotherms (reptiles and amphibians) and endotherms (mammals and birds)", "",
+    "Taxon code", "marine_ecto_rich, marine_endo_rich", "Marine ectotherms (fishes) and endotherms (marine mammals and seabirds)", "",
+    "Taxon code", "endo_ecto_rich, marine_endo_ecto_rich", "Ratio of endotherm to ectotherm richness", "",
+    "Taxon code", "mammal_squamate_rich, mammal_reptile_rich", "Ratio of mammal to squamate (or reptile) richness", "",
+    "Taxon code", "marine_mammal_teleost_rich, marine_mammal_shark_rich", "Ratio of marine mammal to epipelagic teleost (or shark) richness", "")
+  stopifnot(!anyDuplicated(tolower(column_glossary$term)))
+  
+  # Index and glossary written first; sheets in index order, then any sheet without an entry
   wb <- openxlsx::loadWorkbook(xlsx_path)
-  if ("index" %in% openxlsx::sheets(wb)) openxlsx::removeWorksheet(wb, "index")
+  for (old_sheet in intersect(c("index", "glossary"), openxlsx::sheets(wb))) openxlsx::removeWorksheet(wb, old_sheet)
   workbook_sheets <- openxlsx::sheets(wb)
   index_rows <- dplyr::filter(sheet_index, sheet %in% workbook_sheets)
   unindexed  <- setdiff(workbook_sheets, sheet_index$sheet)
   if (length(unindexed)) warning("Sheets without an index entry: ", paste(unindexed, collapse = ", "))
   not_written <- setdiff(sheet_index$sheet, workbook_sheets)
   if (length(not_written)) cat("Indexed sheets not in the workbook (modules not yet run):", paste(not_written, collapse = ", "), "\n")
+  # glossary_rows: each column name with the sheets that use it, then the taxon codes
+  sheet_columns <- purrr::map(purrr::set_names(workbook_sheets),
+                              ~ as.character(unlist(openxlsx::readWorkbook(wb, .x, rows = 1, colNames = FALSE))))
+  # Column names are matched to glossary terms ignoring case (Realm and realm share one entry)
+  undefined <- setdiff(unique(tolower(unlist(sheet_columns))), tolower(column_glossary$term[column_glossary$type == "column"]))
+  if (length(undefined)) warning("Columns without a glossary entry: ", paste(undefined, collapse = ", "))
+  glossary_rows <- column_glossary %>%
+    dplyr::mutate(sheets = purrr::map_chr(term, function(t)
+      paste(names(sheet_columns)[purrr::map_lgl(sheet_columns, ~ tolower(t) %in% tolower(.x))], collapse = ", "))) %>%
+    dplyr::filter(type != "column" | sheets != "")
+  index_rows <- dplyr::bind_rows(
+    tibble::tibble(sheet = "glossary", contents = "Definitions and units of every column name, with the sheets that use it, and of the codes in the Taxon column",
+                   manuscript = "All sheets"),
+    index_rows)
   openxlsx::addWorksheet(wb, "index")
   openxlsx::writeData(wb, "index", index_rows)
-  openxlsx::worksheetOrder(wb) <- match(c("index", index_rows$sheet, unindexed), openxlsx::sheets(wb))
+  fit_col_widths(wb, "index", index_rows)
+  openxlsx::addWorksheet(wb, "glossary")
+  openxlsx::writeData(wb, "glossary", glossary_rows)
+  fit_col_widths(wb, "glossary", glossary_rows)
+  openxlsx::worksheetOrder(wb) <- match(c("index", "glossary", setdiff(index_rows$sheet, "glossary"), unindexed), openxlsx::sheets(wb))
   openxlsx::saveWorkbook(wb, xlsx_path, overwrite = TRUE)
   clean_workbook(xlsx_path)
   
